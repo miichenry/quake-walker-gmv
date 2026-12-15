@@ -3,10 +3,16 @@
 Ground Motion Visualization (GMV) for SmartSolo Geophone Arrays.
 
 Creates animated visualizations of seismic ground motion recorded by
-dense arrays of SmartSolo geophones. Inspired by the IRIS/EarthScope GMV
-data product (Trabant et al., 2012).
+dense arrays of SmartSolo geophones. Adapted from the IRIS GMV code
+(https://github.com/iris-edu/gmv; Trabant et al., 2012).
 
-Author: Michail Henry (michail.henry@protonmail.com)
+Copyright (C) 2020 IRIS (Incorporated Research Institutions for Seismology)
+Copyright (C) 2026 Michail Henry (michail.henry@protonmail.com)
+
+This program is free software: you can redistribute it and/or modify it
+under the terms of the GNU General Public License as published by the Free
+Software Foundation, version 3. It is distributed WITHOUT ANY WARRANTY; see
+the LICENSE file for details.
 """
 
 import argparse
@@ -1039,6 +1045,7 @@ def create_animation(stream, raw_stream, filt_stream, station_info, config):
         frames_data.append(color_groups)
 
     # One plot handle per unique colour, so each frame only moves markers
+    # (same approach as set_marker in the original IRIS GMV code)
     marker_handles = {}
     for rgba in all_colors:
         (handle,) = ax_map.plot(

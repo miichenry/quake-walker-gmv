@@ -5,7 +5,12 @@ Earthquake catalog tools for GMV visualization.
 Queries USGS FDSN earthquake catalog, computes distances to the array,
 and generates configuration files for GMV visualization.
 
-Author: Michail Henry (michail.henry@protonmail.com)
+Copyright (C) 2026 Michail Henry (michail.henry@protonmail.com)
+
+This program is free software: you can redistribute it and/or modify it
+under the terms of the GNU General Public License as published by the Free
+Software Foundation, version 3. It is distributed WITHOUT ANY WARRANTY; see
+the LICENSE file for details.
 """
 
 import argparse

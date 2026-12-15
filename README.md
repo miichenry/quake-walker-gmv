@@ -4,7 +4,7 @@
 waves from distant earthquakes walk across a dense nodal array.
 
 ![Python](https://img.shields.io/badge/python-3.9%2B-blue)
-![License: MIT](https://img.shields.io/badge/license-MIT-green)
+![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue)
 ![Code style: PEP 8](https://img.shields.io/badge/code%20style-PEP%208-orange)
 
 <p align="center">
@@ -18,11 +18,13 @@ velocity at that instant: red when the ground moves up, blue when it moves
 down. Under the map, a reference waveform shows a moving time cursor and the
 predicted phase arrivals.
 
-The idea follows the IRIS/EarthScope
+This project is adapted from the IRIS
+[GMV code](https://github.com/iris-edu/gmv) behind the EarthScope
 [GMV data product](https://ds.iris.edu/ds/products/gmv/)
-([Trabant et al., 2012](https://doi.org/10.1785/gssrl.83.5.846)). This is an
-independent implementation for temporary dense deployments, where stations
-are a few hundred metres apart rather than hundreds of kilometres.
+([Trabant et al., 2012](https://doi.org/10.1785/0220120032)). It reworks that code for
+temporary dense deployments, where stations are a few hundred metres apart
+rather than hundreds of kilometres. Like the original, it is distributed
+under the GNU GPL v3.
 
 ## Contents
 
@@ -187,10 +189,19 @@ original GMV product:
 - Trabant, C., Hutko, A. R., Bahavar, M., Karstens, R., Ahern, T., &
   Aster, R. (2012). Data products at the IRIS DMC: Stepping stones for
   research and other applications. *Seismological Research Letters*,
-  83(5), 846–854. https://doi.org/10.1785/gssrl.83.5.846
+  83(5), 846–854. https://doi.org/10.1785/0220120032
 - IRIS GMV source code: https://github.com/iris-edu/gmv
+  (doi:10.17611/dp/gmv.code.1)
 - EarthScope GMV product: https://ds.iris.edu/ds/products/gmv/
 
 ## License
 
-Released under the [MIT License](LICENSE). © 2026 Michail Henry.
+This program is free software: you can redistribute it and/or modify it
+under the terms of the [GNU General Public License v3.0](LICENSE).
+
+- Copyright © 2026 Michail Henry (adaptation for dense geophone arrays)
+- Copyright © 2020 IRIS (Incorporated Research Institutions for
+  Seismology), original [GMV code](https://github.com/iris-edu/gmv)
+
+This program is distributed in the hope that it will be useful, but
+WITHOUT ANY WARRANTY; see the GNU General Public License for details.
