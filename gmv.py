@@ -14,25 +14,22 @@ import glob
 import os
 import sys
 from collections import OrderedDict
-from datetime import datetime
 
 import matplotlib
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt
-import matplotlib.colors as mcolors
 import numpy as np
 import obspy
 import yaml
-from matplotlib.animation import FuncAnimation, PillowWriter
-from obspy import UTCDateTime, read, read_inventory
-from obspy.core.inventory import (
-    Inventory, Network, Station, Channel, Site, Response,
-)
+from obspy import UTCDateTime, read
+
+matplotlib.use("Agg")  # headless backend; must precede pyplot import
+import matplotlib.colors as mcolors  # noqa: E402
+import matplotlib.pyplot as plt  # noqa: E402
+from matplotlib.animation import FuncAnimation, PillowWriter  # noqa: E402
 
 
 def load_config(config_path):
     """Load YAML configuration file."""
-    with open(config_path, "r") as f:
+    with open(config_path) as f:
         return yaml.safe_load(f)
 
 
@@ -43,7 +40,7 @@ def load_station_coordinates(csv_path, channel="DPZ"):
     Returns dict: {station_code: (lon, lat, elevation, serial_number)}
     """
     stations = {}
-    with open(csv_path, "r") as f:
+    with open(csv_path) as f:
         header = f.readline().strip().split(",")
         idx = {col: i for i, col in enumerate(header)}
         for line in f:
@@ -62,7 +59,9 @@ def load_station_coordinates(csv_path, channel="DPZ"):
                 float(parts[idx["elevation"]]),
                 parts[idx["serial_number"]],
             )
-    print(f"Loaded coordinates for {len(stations)} stations (channel={channel})")
+    print(
+        f"Loaded coordinates for {len(stations)} stations (channel={channel})"
+    )
     return stations
 
 
@@ -87,14 +86,19 @@ def find_mseed_files(mseed_dirs, station_codes, channel, event_date):
     """
     found = {}
     for mseed_dir in mseed_dirs:
-        pattern = os.path.join(mseed_dir, f"SS.*.SW.{channel}.*.{event_date}.*.miniseed")
+        pattern = os.path.join(
+            mseed_dir, f"SS.*.SW.{channel}.*.{event_date}.*.miniseed"
+        )
         for filepath in glob.glob(pattern):
             fname = os.path.basename(filepath)
             parts = fname.split(".")
             sta = parts[1]  # Station code from filename
             if sta in station_codes and sta not in found:
                 found[sta] = filepath
-    print(f"Found {len(found)} miniSEED files for {event_date} (channel={channel})")
+    print(
+        f"Found {len(found)} miniSEED files for {event_date} "
+        f"(channel={channel})"
+    )
     return found
 
 
@@ -140,7 +144,7 @@ def parse_pz_file(pz_file):
     constant = 1.0
     mode = None
 
-    with open(pz_file, "r") as f:
+    with open(pz_file) as f:
         for line in f:
             line = line.strip()
             if not line or line.startswith("#") or line.startswith("*"):
@@ -187,7 +191,7 @@ def parse_resp_file(resp_file):
     gain = 1.0
     sensitivity = 1.0
 
-    with open(resp_file, "r") as f:
+    with open(resp_file) as f:
         for line in f:
             line = line.strip()
             if line.startswith("B053F10-13"):
@@ -226,7 +230,7 @@ def parse_response_file(filepath):
         return parse_resp_file(filepath)
     else:
         # Try to detect from content
-        with open(filepath, "r") as f:
+        with open(filepath) as f:
             content = f.read(200)
         if "B053F" in content or "B058F" in content:
             return parse_resp_file(filepath)
@@ -243,7 +247,9 @@ _paz_cache = {}
 
 def remove_response_with_paz(trace, resp_file, output_units, pre_filter):
     """
-    Remove instrument response using poles and zeros parsed from a response file.
+    Remove the instrument response using poles and zeros.
+
+    The poles and zeros are parsed from a RESP or SAC PZ file.
 
     Supports both RESP and PZ formats. This avoids the evalresp
     station/network matching issue by directly applying PAZ response removal.
@@ -283,7 +289,7 @@ def cascaded_decimate(trace, factor):
 
 def load_and_process_waveforms(config, station_coords):
     """
-    Load miniSEED data, remove instrument response, filter, and prepare for animation.
+    Load miniSEED data, remove the response, filter and normalize.
 
     Returns
     -------
@@ -293,39 +299,11 @@ def load_and_process_waveforms(config, station_coords):
         {station_code: (lon, lat)} for stations with valid data.
     """
     eq = config["earthquake"]
-    tw = config["time_window"]
     proc = config["processing"]
     data = config["data"]
 
     origin = UTCDateTime(eq["origin_time"])
-
-    # Auto-compute time window from phase arrivals if requested
-    if tw.get("auto", False):
-        from math import radians, degrees, sin, cos, atan2, sqrt, asin
-        array_csv = data["station_csv"]
-        # Quick array center from first few stations
-        with open(array_csv) as _f:
-            _hdr = _f.readline().strip().split(",")
-            _idx = {c: i for i, c in enumerate(_hdr)}
-            _lons, _lats = [], []
-            for _line in _f:
-                _p = _line.strip().split(",")
-                if len(_p) >= len(_hdr):
-                    _lons.append(float(_p[_idx["longitude"]]))
-                    _lats.append(float(_p[_idx["latitude"]]))
-        _alat, _alon = np.mean(_lats), np.mean(_lons)
-        _dist, _ = compute_distance_azimuth(_alat, _alon, eq["latitude"], eq["longitude"])
-        _tt = compute_travel_times(_dist, eq["depth_km"])
-        p_time = _tt.get("P", _tt.get("PKP", 600))
-        r1_time = _tt.get("R1", _dist * 28.5)
-        pre_p = tw.get("before_P", 10)
-        post_r1 = tw.get("after_R1", 20)
-        t_start = origin + p_time - pre_p
-        t_end = origin + r1_time + post_r1
-        print(f"Auto time window: P-{pre_p}s ({p_time:.0f}s) to R1+{post_r1}s ({r1_time:.0f}s) = {t_end - t_start:.0f}s")
-    else:
-        t_start = origin - tw["pre_event_seconds"]
-        t_end = origin + tw["post_event_seconds"]
+    t_start, t_end = compute_time_window(config, verbose=True)
 
     # Date string for file matching
     event_date = origin.strftime("%Y.%m.%d")
@@ -334,7 +312,9 @@ def load_and_process_waveforms(config, station_coords):
     station_codes = set(station_coords.keys())
 
     # Find miniSEED files
-    mseed_files = find_mseed_files(data["mseed_dirs"], station_codes, channel, event_date)
+    mseed_files = find_mseed_files(
+        data["mseed_dirs"], station_codes, channel, event_date
+    )
 
     if not mseed_files:
         print("ERROR: No miniSEED files found. Check paths and date.")
@@ -343,7 +323,9 @@ def load_and_process_waveforms(config, station_coords):
     # Load and process waveforms
     stream = obspy.Stream()
     raw_stream = obspy.Stream()  # Unfiltered traces for reference display
-    filt_stream = obspy.Stream()  # Filtered but unnormalized traces for reference
+    filt_stream = (
+        obspy.Stream()
+    )  # Filtered but unnormalized traces for reference
     station_info = OrderedDict()
     resp_files = data.get("resp_files", {})
     pre_filter = tuple(proc.get("pre_filter", [0.005, 0.01, 0.4, 0.5]))
@@ -359,7 +341,7 @@ def load_and_process_waveforms(config, station_coords):
 
     for i, (sta, fpath) in enumerate(sorted(mseed_files.items())):
         if (i + 1) % 50 == 0 or i == 0:
-            print(f"  Processing station {i+1}/{len(mseed_files)}...")
+            print(f"  Processing station {i + 1}/{len(mseed_files)}...")
         try:
             tr = read(fpath, starttime=read_start, endtime=read_end)[0]
 
@@ -376,7 +358,9 @@ def load_and_process_waveforms(config, station_coords):
 
             if resp_file:
                 try:
-                    remove_response_with_paz(tr, resp_file, output_units, pre_filter)
+                    remove_response_with_paz(
+                        tr, resp_file, output_units, pre_filter
+                    )
                 except Exception as e:
                     print(f"  Warning: Response removal failed for {sta}: {e}")
             else:
@@ -387,7 +371,8 @@ def load_and_process_waveforms(config, station_coords):
             if decimate > 1:
                 cascaded_decimate(tr, decimate)
 
-            # Save unfiltered copy (response-removed, decimated, but not bandpass filtered)
+            # Keep an unfiltered copy (response removed and decimated,
+            # but not band-pass filtered)
             tr_raw = tr.copy()
             tr_raw.trim(t_start, t_end)
             raw_stream += tr_raw
@@ -403,11 +388,19 @@ def load_and_process_waveforms(config, station_coords):
                     zerophase=filt["zerophase"],
                 )
             elif filt["type"] == "lowpass":
-                tr.filter("lowpass", freq=filt["freqmax"],
-                          corners=filt["corners"], zerophase=filt["zerophase"])
+                tr.filter(
+                    "lowpass",
+                    freq=filt["freqmax"],
+                    corners=filt["corners"],
+                    zerophase=filt["zerophase"],
+                )
             elif filt["type"] == "highpass":
-                tr.filter("highpass", freq=filt["freqmin"],
-                          corners=filt["corners"], zerophase=filt["zerophase"])
+                tr.filter(
+                    "highpass",
+                    freq=filt["freqmin"],
+                    corners=filt["corners"],
+                    zerophase=filt["zerophase"],
+                )
 
             # Trim to exact window (remove buffer)
             tr.trim(t_start, t_end)
@@ -429,7 +422,10 @@ def load_and_process_waveforms(config, station_coords):
             continue
 
     if skipped_no_resp > 0:
-        print(f"  {skipped_no_resp} stations processed without instrument response removal")
+        print(
+            f"  {skipped_no_resp} stations processed without "
+            "instrument response removal"
+        )
     if skipped_error > 0:
         print(f"  {skipped_error} stations skipped due to errors")
     print(f"Successfully processed {len(stream)} traces")
@@ -438,12 +434,13 @@ def load_and_process_waveforms(config, station_coords):
 
 
 def compute_distance_azimuth(lat1, lon1, lat2, lon2):
-    """Compute great-circle distance (degrees) and azimuth between two points."""
-    from math import radians, degrees, sin, cos, atan2, sqrt, asin
+    """Return great-circle distance (degrees) and azimuth (degrees)."""
+    from math import asin, atan2, cos, degrees, radians, sin, sqrt
+
     lat1, lon1, lat2, lon2 = map(radians, [lat1, lon1, lat2, lon2])
     dlat = lat2 - lat1
     dlon = lon2 - lon1
-    a = sin(dlat/2)**2 + cos(lat1) * cos(lat2) * sin(dlon/2)**2
+    a = sin(dlat / 2) ** 2 + cos(lat1) * cos(lat2) * sin(dlon / 2) ** 2
     dist_rad = 2 * asin(sqrt(a))
     dist_deg = degrees(dist_rad)
 
@@ -462,12 +459,24 @@ def compute_travel_times(dist_deg, depth_km):
     tt = {}
     try:
         from obspy.taup import TauPyModel
+
         model = TauPyModel(model="iasp91")
         arrivals = model.get_travel_times(
             source_depth_in_km=depth_km,
             distance_in_degree=dist_deg,
-            phase_list=["P", "pP", "S", "sS", "SS", "ScS", "PKP", "PKIKP",
-                         "SKS", "PP", "PcP"],
+            phase_list=[
+                "P",
+                "pP",
+                "S",
+                "sS",
+                "SS",
+                "ScS",
+                "PKP",
+                "PKIKP",
+                "SKS",
+                "PP",
+                "PcP",
+            ],
         )
         for arr in arrivals:
             if arr.name not in tt:  # Keep first arrival per phase
@@ -481,6 +490,52 @@ def compute_travel_times(dist_deg, depth_km):
     tt["R1"] = dist_deg * r_slowness
 
     return tt
+
+
+def compute_time_window(config, verbose=False):
+    """
+    Return the (start, end) UTCDateTime of the visualization window.
+
+    With ``time_window.auto`` enabled, the window spans from ``before_P``
+    seconds ahead of the first P (or PKP) arrival to ``after_R1`` seconds
+    after the Rayleigh-wave arrival, computed at the array centre.
+    Otherwise it is a fixed window around the origin time.
+    """
+    eq = config["earthquake"]
+    tw = config["time_window"]
+    origin = UTCDateTime(eq["origin_time"])
+
+    if not tw.get("auto", False):
+        return (
+            origin - tw["pre_event_seconds"],
+            origin + tw["post_event_seconds"],
+        )
+
+    coords = np.array(
+        [
+            c[:2]
+            for c in load_station_coordinates(
+                config["data"]["station_csv"], config["processing"]["channel"]
+            ).values()
+        ]
+    )
+    array_lon, array_lat = coords.mean(axis=0)
+    dist, _ = compute_distance_azimuth(
+        array_lat, array_lon, eq["latitude"], eq["longitude"]
+    )
+    tt = compute_travel_times(dist, eq["depth_km"])
+    p_time = tt.get("P", tt.get("PKP", 600))
+    r1_time = tt["R1"]
+    pre_p = tw.get("before_P", 10)
+    post_r1 = tw.get("after_R1", 20)
+    t_start = origin + p_time - pre_p
+    t_end = origin + r1_time + post_r1
+    if verbose:
+        print(
+            f"Auto time window: P-{pre_p}s ({p_time:.0f}s) to "
+            f"R1+{post_r1}s ({r1_time:.0f}s) = {t_end - t_start:.0f}s"
+        )
+    return t_start, t_end
 
 
 def _load_coastlines():
@@ -509,9 +564,11 @@ def _load_coastlines():
         return segments
 
     # Load bundled GeoJSON file
-    geojson_path = os.path.join(os.path.dirname(__file__), "data", "ne_110m_countries.geojson")
+    geojson_path = os.path.join(
+        os.path.dirname(__file__), "data", "ne_110m_countries.geojson"
+    )
     try:
-        with open(geojson_path, "r") as f:
+        with open(geojson_path) as f:
             data = json.load(f)
         segs = _extract_geojson_segments(data)
         if segs:
@@ -519,7 +576,9 @@ def _load_coastlines():
     except Exception as e:
         print(f"Warning: Could not load {geojson_path}: {e}")
 
-    print("Warning: No Natural Earth data found, globe will have no land masses")
+    print(
+        "Warning: No Natural Earth data found, globe will have no land masses"
+    )
     return []
 
 
@@ -538,10 +597,12 @@ def add_basemap(ax, extent, zoom="auto"):
     """Add ArcGIS World Topo tile basemap using contextily."""
     try:
         import contextily as ctx
+
         ax.set_xlim(extent[0], extent[1])
         ax.set_ylim(extent[2], extent[3])
         ctx.add_basemap(
-            ax, crs="EPSG:4326",
+            ax,
+            crs="EPSG:4326",
             source=ctx.providers.Esri.WorldTopoMap,
             zoom=zoom if zoom != "auto" else "auto",
             attribution=False,
@@ -560,7 +621,7 @@ def add_globe_inset(fig, array_lon, array_lat, eq_lon, eq_lat):
     country borders, the network as an inverted triangle, the epicenter
     as a star, and the great-circle path.
     """
-    from math import radians, cos, sin, acos, degrees, atan2, sqrt
+    from math import acos, atan2, cos, degrees, radians, sin, sqrt
 
     mid_lon = (array_lon + eq_lon) / 2
     mid_lat = (array_lat + eq_lat) / 2
@@ -605,7 +666,9 @@ def add_globe_inset(fig, array_lon, array_lat, eq_lon, eq_lat):
     # Globe circle (ocean)
     theta = np.linspace(0, 2 * np.pi, 200)
     ax_g.fill(np.cos(theta), np.sin(theta), color="#D6EAF8", zorder=0)
-    ax_g.plot(np.cos(theta), np.sin(theta), color="black", linewidth=0.8, zorder=5)
+    ax_g.plot(
+        np.cos(theta), np.sin(theta), color="black", linewidth=0.8, zorder=5
+    )
 
     # Land masses with proper clipping
     coastlines = _get_coastlines()
@@ -614,22 +677,36 @@ def add_globe_inset(fig, array_lon, array_lat, eq_lon, eq_lat):
         if len(clipped) < 3:
             continue
         xs, ys = zip(*clipped)
-        ax_g.fill(xs, ys, color="#C8D6B9", edgecolor="#555555",
-                  linewidth=0.3, zorder=1)
+        ax_g.fill(
+            xs,
+            ys,
+            color="#C8D6B9",
+            edgecolor="#555555",
+            linewidth=0.3,
+            zorder=1,
+        )
 
     # Great-circle path
     lat1r, lon1r = radians(array_lat), radians(array_lon)
     lat2r, lon2r = radians(eq_lat), radians(eq_lon)
-    d = acos(min(1, max(-1,
-        sin(lat1r) * sin(lat2r) + cos(lat1r) * cos(lat2r) * cos(lon2r - lon1r))))
+    d = acos(
+        min(
+            1,
+            max(
+                -1,
+                sin(lat1r) * sin(lat2r)
+                + cos(lat1r) * cos(lat2r) * cos(lon2r - lon1r),
+            ),
+        )
+    )
     if d > 0.001:
         gc_xs, gc_ys = [], []
         for f in np.linspace(0, 1, 100):
-            A = sin((1 - f) * d) / sin(d)
-            B = sin(f * d) / sin(d)
-            x = A * cos(lat1r) * cos(lon1r) + B * cos(lat2r) * cos(lon2r)
-            y = A * cos(lat1r) * sin(lon1r) + B * cos(lat2r) * sin(lon2r)
-            z = A * sin(lat1r) + B * sin(lat2r)
+            wa = sin((1 - f) * d) / sin(d)
+            wb = sin(f * d) / sin(d)
+            x = wa * cos(lat1r) * cos(lon1r) + wb * cos(lat2r) * cos(lon2r)
+            y = wa * cos(lat1r) * sin(lon1r) + wb * cos(lat2r) * sin(lon2r)
+            z = wa * sin(lat1r) + wb * sin(lat2r)
             lat_i = degrees(atan2(z, sqrt(x**2 + y**2)))
             lon_i = degrees(atan2(y, x))
             px, py, cos_c = ortho(lon_i, lat_i)
@@ -642,12 +719,28 @@ def add_globe_inset(fig, array_lon, array_lat, eq_lon, eq_lat):
     # Network (inverted triangle) and epicenter (star)
     nx, ny, nc = ortho(array_lon, array_lat)
     if nc > 0:
-        ax_g.plot(nx, ny, marker="v", markersize=8, color="lime",
-                  markeredgecolor="black", markeredgewidth=0.8, zorder=4)
+        ax_g.plot(
+            nx,
+            ny,
+            marker="v",
+            markersize=8,
+            color="lime",
+            markeredgecolor="black",
+            markeredgewidth=0.8,
+            zorder=4,
+        )
     ex, ey, ec = ortho(eq_lon, eq_lat)
     if ec > 0:
-        ax_g.plot(ex, ey, marker="*", markersize=10, color="red",
-                  markeredgecolor="black", markeredgewidth=0.5, zorder=4)
+        ax_g.plot(
+            ex,
+            ey,
+            marker="*",
+            markersize=10,
+            color="red",
+            markeredgecolor="black",
+            markeredgewidth=0.5,
+            zorder=4,
+        )
 
     return ax_g
 
@@ -675,32 +768,8 @@ def create_animation(stream, raw_stream, filt_stream, station_info, config):
     eq = config["earthquake"]
     proc = config["processing"]
     origin = UTCDateTime(eq["origin_time"])
-    tw = config["time_window"]
 
-    if tw.get("auto", False):
-        # Recompute auto time window from phase arrivals
-        array_csv = config["data"]["station_csv"]
-        with open(array_csv) as _f:
-            _hdr = _f.readline().strip().split(",")
-            _idx = {c: i for i, c in enumerate(_hdr)}
-            _lons, _lats = [], []
-            for _line in _f:
-                _p = _line.strip().split(",")
-                if len(_p) >= len(_hdr):
-                    _lons.append(float(_p[_idx["longitude"]]))
-                    _lats.append(float(_p[_idx["latitude"]]))
-        _alat, _alon = np.mean(_lats), np.mean(_lons)
-        _dist, _ = compute_distance_azimuth(_alat, _alon, eq["latitude"], eq["longitude"])
-        _tt = compute_travel_times(_dist, eq["depth_km"])
-        p_time = _tt.get("P", _tt.get("PKP", 600))
-        r1_time = _tt.get("R1", _dist * 28.5)
-        pre_p = tw.get("before_P", 10)
-        post_r1 = tw.get("after_R1", 20)
-        t_start = origin + p_time - pre_p
-        t_end = origin + r1_time + post_r1
-    else:
-        t_start = origin - tw["pre_event_seconds"]
-        t_end = origin + tw["post_event_seconds"]
+    t_start, t_end = compute_time_window(config)
 
     # Compute time_step from realtime_factor and fps
     fps = anim_cfg.get("fps", 15)
@@ -717,10 +786,9 @@ def create_animation(stream, raw_stream, filt_stream, station_info, config):
     array_lon = np.mean(lons)
 
     # Compute distance and azimuth to earthquake
-    dist_deg, az = compute_distance_azimuth(
+    dist_deg, _ = compute_distance_azimuth(
         array_lat, array_lon, eq["latitude"], eq["longitude"]
     )
-    baz = (az + 180) % 360
 
     # Time samples for animation
     n_frames = int((t_end - t_start) / time_step)
@@ -731,7 +799,9 @@ def create_animation(stream, raw_stream, filt_stream, station_info, config):
     ref_station = ref_cfg.get("station", None)
     if ref_station is None:
         # Pick station closest to array center
-        dists_to_center = np.sqrt((lons - array_lon)**2 + (lats - array_lat)**2)
+        dists_to_center = np.sqrt(
+            (lons - array_lon) ** 2 + (lats - array_lat) ** 2
+        )
         ref_station = stations[np.argmin(dists_to_center)]
 
     ref_traces = filt_stream.select(station=ref_station)
@@ -742,16 +812,15 @@ def create_animation(stream, raw_stream, filt_stream, station_info, config):
     map_cfg = anim_cfg["map"]
     pad = map_cfg.get("extent_pad", 0.05)
     extent = [
-        lons.min() - pad, lons.max() + pad,
-        lats.min() - pad, lats.max() + pad,
+        lons.min() - pad,
+        lons.max() + pad,
+        lats.min() - pad,
+        lats.max() + pad,
     ]
 
     # Determine channel band label
     filt = proc["filter"]
     freq_band = f"{filt['freqmin']}-{filt['freqmax']} Hz"
-
-    # Gain info
-    gain_text = f"Gain: normalized"
 
     # ===================== FIGURE SETUP =====================
     fig = plt.figure(figsize=(12, 10), dpi=anim_cfg.get("dpi", 150))
@@ -771,7 +840,6 @@ def create_animation(stream, raw_stream, filt_stream, station_info, config):
     ax_map.grid(True, linewidth=0.3, alpha=0.5)
 
     # ArcGIS basemap tiles
-    tile_zoom = map_cfg.get("tile_zoom", "auto")
     add_basemap(ax_map, extent, zoom=10)
 
     # Globe inset (top-left corner)
@@ -781,7 +849,9 @@ def create_animation(stream, raw_stream, filt_stream, station_info, config):
     ax_map.plot(
         [eq["longitude"], array_lon],
         [eq["latitude"], array_lat],
-        color="black", linewidth=1.5, linestyle="-",
+        color="black",
+        linewidth=1.5,
+        linestyle="-",
         zorder=3,
         label=f"Great Circle Path (~ {int(dist_deg * 111.195)} km)",
     )
@@ -803,9 +873,13 @@ def create_animation(stream, raw_stream, filt_stream, station_info, config):
     # Highlight reference station
     ref_lon, ref_lat = station_info[ref_station]
     ax_map.plot(
-        ref_lon, ref_lat,
-        marker="v", markersize=9, color="lime",
-        markeredgecolor="black", markeredgewidth=1,
+        ref_lon,
+        ref_lat,
+        marker="v",
+        markersize=9,
+        color="lime",
+        markeredgecolor="black",
+        markeredgewidth=1,
         zorder=8,
         label="Reference Station",
     )
@@ -817,25 +891,37 @@ def create_animation(stream, raw_stream, filt_stream, station_info, config):
     cbar = fig.colorbar(sm, cax=cbar_ax)
     cbar.set_label("Normalized Amplitude", fontsize=9)
 
-    # Earthquake epicenter marker (for legend — plotted off-map if outside extent)
+    # Epicenter marker for the legend (plotted off-map if outside the
+    # map extent)
     ax_map.plot(
-        eq["longitude"], eq["latitude"],
-        marker="*", markersize=10, color="red",
-        markeredgecolor="black", markeredgewidth=0.5,
-        linestyle="None", zorder=6,
+        eq["longitude"],
+        eq["latitude"],
+        marker="*",
+        markersize=10,
+        color="red",
+        markeredgecolor="black",
+        markeredgewidth=0.5,
+        linestyle="None",
+        zorder=6,
         label="Epicenter",
     )
 
     # Legend on the right side
     ax_map.legend(
-        loc="upper right", fontsize=8, framealpha=0.9,
+        loc="upper right",
+        fontsize=8,
+        framealpha=0.9,
         bbox_to_anchor=(1.0, 1.0),
     )
 
     # Time label on map
     time_text = ax_map.text(
-        0.02, 0.02, "", transform=ax_map.transAxes,
-        fontsize=10, fontweight="bold",
+        0.02,
+        0.02,
+        "",
+        transform=ax_map.transAxes,
+        fontsize=10,
+        fontweight="bold",
         bbox=dict(boxstyle="round,pad=0.3", facecolor="white", alpha=0.8),
         zorder=20,
     )
@@ -852,7 +938,9 @@ def create_animation(stream, raw_stream, filt_stream, station_info, config):
         f"Origin Time (OT) = {eq['origin_time']} UTC | "
         f"Lat {eq['latitude']:.2f}° Lon {eq['longitude']:.2f}° "
         f"Depth {eq['depth_km']:.0f} km",
-        fontsize=11, fontweight="bold", y=0.99,
+        fontsize=11,
+        fontweight="bold",
+        y=0.99,
     )
 
     # ===================== TRACE PANEL =====================
@@ -866,30 +954,49 @@ def create_animation(stream, raw_stream, filt_stream, station_info, config):
 
     # Plot unfiltered trace in grey
     if ref_raw is not None:
-        raw_times_s = np.arange(ref_raw.stats.npts) / ref_raw.stats.sampling_rate
+        raw_times_s = (
+            np.arange(ref_raw.stats.npts) / ref_raw.stats.sampling_rate
+        )
         raw_times_rel = raw_times_s + (ref_raw.stats.starttime - origin)
         raw_data = ref_raw.data * scale_factor
-        ax_trace.plot(raw_times_rel, raw_data, color="gray", linewidth=0.4,
-                      label="Unfiltered", zorder=1)
+        ax_trace.plot(
+            raw_times_rel,
+            raw_data,
+            color="gray",
+            linewidth=0.4,
+            label="Unfiltered",
+            zorder=1,
+        )
 
     # Plot filtered trace in black
-    ref_times_s = np.arange(ref_trace.stats.npts) / ref_trace.stats.sampling_rate
+    ref_times_s = (
+        np.arange(ref_trace.stats.npts) / ref_trace.stats.sampling_rate
+    )
     ref_times_rel = ref_times_s + (ref_trace.stats.starttime - origin)
     # For filtered trace, don't re-normalize - use same scale
     filt_data = ref_trace.data * scale_factor
-    ax_trace.plot(ref_times_rel, filt_data, color="black", linewidth=0.5,
-                  label=f"Filtered ({freq_band})", zorder=2)
+    ax_trace.plot(
+        ref_times_rel,
+        filt_data,
+        color="black",
+        linewidth=0.5,
+        label=f"Filtered ({freq_band})",
+        zorder=2,
+    )
 
     ax_trace.set_xlim(t_start - origin, t_end - origin)
     ax_trace.set_xlabel("Time relative to OT (s)", fontsize=9)
     ax_trace.set_ylabel(unit_label, fontsize=9)
     ax_trace.axhline(y=0, color="gray", linewidth=0.3)
-    ax_trace.axvline(x=0, color="green", linewidth=0.8, linestyle="--",
-                     alpha=0.7)
+    ax_trace.axvline(
+        x=0, color="green", linewidth=0.8, linestyle="--", alpha=0.7
+    )
 
-    # Compute theoretical phase arrivals (used for auto time window)
-    travel_times = compute_travel_times(dist_deg, eq["depth_km"])
-    max_amp = max(abs(filt_data.max()), abs(filt_data.min())) if len(filt_data) > 0 else 1
+    max_amp = (
+        max(abs(filt_data.max()), abs(filt_data.min()))
+        if len(filt_data) > 0
+        else 1
+    )
 
     # Title and legend
     ax_trace.set_title("Vertical Component", fontsize=9, loc="left")
@@ -910,7 +1017,7 @@ def create_animation(stream, raw_stream, filt_stream, station_info, config):
     frames_data = []
     all_colors = []  # ordered list of unique RGBA tuples
 
-    for i, t in enumerate(times):
+    for t in times:
         color_groups = {}
         for j, sta in enumerate(stations):
             traces = stream.select(station=sta)
@@ -924,34 +1031,44 @@ def create_animation(stream, raw_stream, filt_stream, station_info, config):
                 amp = 0.0
             rgba = value_to_color(amp)
             if rgba not in color_groups:
-                color_groups[rgba] = {'x': [], 'y': []}
-            color_groups[rgba]['x'].append(lons[j])
-            color_groups[rgba]['y'].append(lats[j])
+                color_groups[rgba] = {"x": [], "y": []}
+            color_groups[rgba]["x"].append(lons[j])
+            color_groups[rgba]["y"].append(lats[j])
             if rgba not in all_colors:
                 all_colors.append(rgba)
         frames_data.append(color_groups)
 
-    # Initialize one plot handle per unique color (like original GMV's set_marker)
+    # One plot handle per unique colour, so each frame only moves markers
     marker_handles = {}
     for rgba in all_colors:
-        handle, = ax_map.plot([], [], marker='o', color=rgba,
-                              markersize=marker_sqrt, markeredgewidth=0.3,
-                              markeredgecolor=(0, 0, 0, 1),
-                              linestyle='None', zorder=5)
+        (handle,) = ax_map.plot(
+            [],
+            [],
+            marker="o",
+            color=rgba,
+            markersize=marker_sqrt,
+            markeredgewidth=0.3,
+            markeredgecolor=(0, 0, 0, 1),
+            linestyle="None",
+            zorder=5,
+        )
         marker_handles[rgba] = handle
 
     print(f"  {len(all_colors)} unique colors across {n_frames} frames")
 
     # Add time cursor label on trace panel
     cursor_label = ax_trace.text(
-        0, max_amp * 0.85, "",
-        size=6, color="#FF0000",
+        0,
+        max_amp * 0.85,
+        "",
+        size=6,
+        color="#FF0000",
         bbox=dict(facecolor="white", alpha=0.8, lw=0, pad=0),
         zorder=11,
     )
 
     def update(frame_idx):
-        """Update function for animation — only moves markers, never changes colors."""
+        """Move markers between colour groups for frame ``frame_idx``."""
         t = times[frame_idx]
         elapsed = t - origin
 
@@ -959,7 +1076,7 @@ def create_animation(stream, raw_stream, filt_stream, station_info, config):
         frame = frames_data[frame_idx]
         for rgba, handle in marker_handles.items():
             if rgba in frame:
-                handle.set_data(frame[rgba]['x'], frame[rgba]['y'])
+                handle.set_data(frame[rgba]["x"], frame[rgba]["y"])
             else:
                 handle.set_data([], [])
 
@@ -972,9 +1089,7 @@ def create_animation(stream, raw_stream, filt_stream, station_info, config):
         ot_str = f"OT {sign} {hours}:{minutes:02d}:{seconds:02d}"
 
         # Update time label on map
-        time_text.set_text(
-            f"{t.strftime('%Y-%m-%d %H:%M:%S')} UTC ({ot_str})"
-        )
+        time_text.set_text(f"{t.strftime('%Y-%m-%d %H:%M:%S')} UTC ({ot_str})")
 
         # Update red cursor on trace
         cursor_line.set_xdata([elapsed, elapsed])
@@ -986,14 +1101,22 @@ def create_animation(stream, raw_stream, filt_stream, station_info, config):
         bar_len = 40
         filled = int(bar_len * (frame_idx + 1) / n_frames)
         bar = "█" * filled + "░" * (bar_len - filled)
-        print(f"\r  [{bar}] {pct:5.1f}% ({frame_idx+1}/{n_frames}) {ot_str}",
-              end="", flush=True)
+        print(
+            f"\r  [{bar}] {pct:5.1f}% ({frame_idx + 1}/{n_frames}) {ot_str}",
+            end="",
+            flush=True,
+        )
 
-        return list(marker_handles.values()) + [time_text, cursor_line, cursor_label]
+        return list(marker_handles.values()) + [
+            time_text,
+            cursor_line,
+            cursor_label,
+        ]
 
     print(f"Creating animation with {n_frames} frames...")
     anim = FuncAnimation(
-        fig, update,
+        fig,
+        update,
         frames=n_frames,
         interval=1000 / anim_cfg.get("fps", 15),
         blit=True,
@@ -1009,18 +1132,21 @@ def create_animation(stream, raw_stream, filt_stream, station_info, config):
 
     if fmt == "mp4":
         try:
-            # Try to find ffmpeg from imageio-ffmpeg if system ffmpeg not available
+            # Fall back to imageio-ffmpeg if no system ffmpeg is found
             import shutil
+
             ffmpeg_path = shutil.which("ffmpeg")
             if ffmpeg_path is None:
                 try:
                     import imageio_ffmpeg
+
                     ffmpeg_path = imageio_ffmpeg.get_ffmpeg_exe()
                     plt.rcParams["animation.ffmpeg_path"] = ffmpeg_path
                 except ImportError:
                     pass
 
             from matplotlib.animation import FFMpegWriter
+
             writer = FFMpegWriter(
                 fps=anim_cfg.get("fps", 15),
                 codec="h264",
@@ -1079,7 +1205,12 @@ def create_snapshot(stream, station_info, config, time_offset_s):
     map_cfg = anim_cfg["map"]
     mk_cfg = anim_cfg["marker"]
     pad = map_cfg.get("extent_pad", 0.05)
-    extent = [lons.min() - pad, lons.max() + pad, lats.min() - pad, lats.max() + pad]
+    extent = [
+        lons.min() - pad,
+        lons.max() + pad,
+        lats.min() - pad,
+        lats.max() + pad,
+    ]
 
     fig, ax = plt.subplots(figsize=(10, 8), dpi=150)
     ax.set_xlim(extent[0], extent[1])
@@ -1091,24 +1222,37 @@ def create_snapshot(stream, station_info, config, time_offset_s):
 
     # ArcGIS basemap tiles and globe inset
     add_basemap(ax, extent)
-    add_globe_inset(fig, np.mean(lons), np.mean(lats), eq["longitude"], eq["latitude"])
+    add_globe_inset(
+        fig, np.mean(lons), np.mean(lats), eq["longitude"], eq["latitude"]
+    )
 
     cmap = plt.get_cmap(mk_cfg.get("cmap", "bwr"))
-    norm = mcolors.Normalize(vmin=mk_cfg.get("vmin", -1), vmax=mk_cfg.get("vmax", 1))
+    norm = mcolors.Normalize(
+        vmin=mk_cfg.get("vmin", -1), vmax=mk_cfg.get("vmax", 1)
+    )
 
     scatter = ax.scatter(
-        lons, lats, c=amplitudes, cmap=cmap, norm=norm,
-        s=mk_cfg.get("size", 40), alpha=mk_cfg.get("alpha", 0.85),
-        edgecolors="k", linewidths=0.3,
+        lons,
+        lats,
+        c=amplitudes,
+        cmap=cmap,
+        norm=norm,
+        s=mk_cfg.get("size", 40),
+        alpha=mk_cfg.get("alpha", 0.85),
+        edgecolors="k",
+        linewidths=0.3,
         zorder=5,
     )
 
-    plt.colorbar(scatter, ax=ax, shrink=0.6, pad=0.02, label="Normalized Amplitude")
+    plt.colorbar(
+        scatter, ax=ax, shrink=0.6, pad=0.02, label="Normalized Amplitude"
+    )
 
     epi_cfg = anim_cfg.get("epicenter", {})
     if epi_cfg.get("show", True):
         ax.plot(
-            eq["longitude"], eq["latitude"],
+            eq["longitude"],
+            eq["latitude"],
             marker=epi_cfg.get("marker", "*"),
             markersize=epi_cfg.get("size", 200) / 15,
             color=epi_cfg.get("color", "gold"),
@@ -1121,8 +1265,10 @@ def create_snapshot(stream, station_info, config, time_offset_s):
     sign = "+" if elapsed >= 0 else ""
     ax.set_title(
         f"{map_cfg.get('title', 'GMV')}\n"
-        f"M{eq['magnitude']} | {t.strftime('%Y-%m-%d %H:%M:%S')} UTC (T{sign}{elapsed:.0f}s)",
-        fontsize=12, fontweight="bold",
+        f"M{eq['magnitude']} | {t.strftime('%Y-%m-%d %H:%M:%S')} UTC "
+        f"(T{sign}{elapsed:.0f}s)",
+        fontsize=12,
+        fontweight="bold",
     )
 
     output_path = anim_cfg.get("output_file", "output/gmv_snapshot")
@@ -1138,7 +1284,7 @@ def create_snapshot(stream, station_info, config, time_offset_s):
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Ground Motion Visualization for SmartSolo geophone arrays",
+        description="Ground Motion Visualization for geophone arrays",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
@@ -1154,15 +1300,23 @@ Examples:
     )
     parser.add_argument("config", help="Path to YAML configuration file")
     parser.add_argument(
-        "--snapshot", type=float, default=None,
-        help="Create a single snapshot at this time offset (seconds from origin) instead of animation",
+        "--snapshot",
+        type=float,
+        default=None,
+        help=(
+            "Create a single snapshot at this time offset (seconds from "
+            "origin) instead of an animation"
+        ),
     )
     parser.add_argument(
-        "--format", choices=["gif", "mp4"], default=None,
+        "--format",
+        choices=["gif", "mp4"],
+        default=None,
         help="Override output format",
     )
     parser.add_argument(
-        "--output", default=None,
+        "--output",
+        default=None,
         help="Override output file path (without extension)",
     )
     args = parser.parse_args()
@@ -1185,7 +1339,9 @@ Examples:
 
     # Load and process waveforms
     print("Loading and processing waveforms...")
-    stream, raw_stream, filt_stream, station_info = load_and_process_waveforms(config, station_coords)
+    stream, raw_stream, filt_stream, station_info = load_and_process_waveforms(
+        config, station_coords
+    )
 
     if len(stream) == 0:
         print("ERROR: No valid traces after processing.")

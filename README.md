@@ -1,104 +1,196 @@
-# Ground Motion Visualization (GMV) for SmartSolo Geophone Arrays
+# Quake Walker GMV
 
-Animated visualization of seismic ground motion recorded by dense arrays of SmartSolo IGU-16HR geophones. Produces two-panel video animations showing:
-- **Top panel**: Map with color-coded station markers (red = ground up, blue = ground down), great-circle path to the earthquake, and reference station marker.
-- **Bottom panel**: Vertical-component waveform at the reference station (grey = unfiltered, black = filtered), with theoretical phase arrivals (P, S, R1, ...) and a moving red time cursor.
+**Ground Motion Visualization for dense geophone arrays.** Watch seismic
+waves from distant earthquakes walk across a dense nodal array.
 
-Inspired by and adapted from the [IRIS/EarthScope GMV data product](https://ds.iris.edu/ds/products/gmv/) ([Trabant et al., 2012](https://doi.org/10.1785/gssrl.83.5.846)).
+![Python](https://img.shields.io/badge/python-3.9%2B-blue)
+![License: MIT](https://img.shields.io/badge/license-MIT-green)
+![Code style: PEP 8](https://img.shields.io/badge/code%20style-PEP%208-orange)
 
-## Setup
+<p align="center">
+  <img src="docs/gmv_explainer.gif" alt="Animated walkthrough of the GMV method: earthquake location and ray path, instrument response removal, band-pass filtering and normalization, mapping amplitude to colour, and the final animated array map" width="800">
+</p>
+
+Quake Walker GMV turns continuous miniSEED recordings from a dense array of
+SmartSolo IGU-16HR geophones (or any similar nodes) into an animation of the
+recorded wavefield. Each station is a dot coloured by the vertical ground
+velocity at that instant: red when the ground moves up, blue when it moves
+down. Under the map, a reference waveform shows a moving time cursor and the
+predicted phase arrivals.
+
+The idea follows the IRIS/EarthScope
+[GMV data product](https://ds.iris.edu/ds/products/gmv/)
+([Trabant et al., 2012](https://doi.org/10.1785/gssrl.83.5.846)). This is an
+independent implementation for temporary dense deployments, where stations
+are a few hundred metres apart rather than hundreds of kilometres.
+
+## Contents
+
+- [Features](#features)
+- [How it works](#how-it-works)
+- [Installation](#installation)
+- [Quick start](#quick-start)
+- [Configuration](#configuration)
+- [Input data](#input-data)
+- [Regenerating the README animation](#regenerating-the-readme-animation)
+- [Contributing](#contributing)
+- [Citation and references](#citation-and-references)
+- [License](#license)
+
+## Features
+
+- Reads miniSEED and removes the instrument response from SAC PZ or RESP
+  files. The format is detected automatically, and each serial-number
+  prefix can have its own response file.
+- Sets the time window automatically from TauP (iasp91) arrivals: it runs
+  from just before P until after the Rayleigh wave (R1).
+- Decimates in cascaded stages, applies a zero-phase band-pass and
+  normalizes each trace, so stations of different gain can be compared.
+- Draws a map with a topographic basemap, a great-circle path to the
+  epicentre and a globe inset.
+- Outputs MP4 (via ffmpeg) or GIF animations, or a single PNG snapshot at
+  any time offset.
+- `catalog.py` queries the USGS FDSN catalogue for events recorded during
+  a deployment and writes a ready-to-run config for each one.
+
+## How it works
+
+| Step | What happens | Code |
+| ---- | ------------ | ---- |
+| 1 | Find the time window, from predicted P minus a margin to R1 plus a margin | `compute_time_window` |
+| 2 | Read miniSEED for every station in the window, with a buffer for filter edge effects | `load_and_process_waveforms` |
+| 3 | Remove the instrument response (poles and zeros) to get ground velocity | `remove_response_with_paz` |
+| 4 | Decimate in stages of at most 16 each | `cascaded_decimate` |
+| 5 | Apply a zero-phase band-pass (default 0.5–2 Hz) | ObsPy `Trace.filter` |
+| 6 | Normalize each trace by its absolute maximum, giving values from −1 to +1 | `load_and_process_waveforms` |
+| 7 | At each frame, colour every station by its amplitude and move the cursor | `create_animation` |
+
+Playback speed is set by `realtime_factor`: for example, 10 means one second
+of animation shows ten seconds of ground motion.
+
+## Installation
+
+Python 3.9 or newer is required.
 
 ```bash
+git clone https://github.com/miichenry/quake-walker-gmv.git
+cd quake-walker-gmv
+python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
-pip install imageio-ffmpeg    # for MP4 output
 ```
 
-### Dependencies
-
-- [ObsPy](https://obspy.org/) >= 1.4.0 (waveform I/O, instrument response, travel times)
-- [Cartopy](https://scitools.github.io/cartopy/) >= 0.20.0 (map projections)
-- NumPy, Matplotlib, PyYAML
-- imageio-ffmpeg (for MP4 export, bundles its own ffmpeg binary)
-
-## Usage
-
-### 1. Query earthquake catalog
+Optional extras:
 
 ```bash
-# List M5.5+ events during the deployment, plot map, and generate configs
-python catalog.py --start 2026-08-29 --end 2026-09-26 --minmag 5.5 --plot --generate-configs
+pip install contextily        # topographic basemap tiles
+pip install imageio-ffmpeg    # MP4 export if ffmpeg is not on your PATH
 ```
 
-This queries the USGS FDSN catalog, computes distances/azimuths to the array, generates per-event YAML configs, and optionally plots a global event map.
-
-### 2. Create GMV animation
+## Quick start
 
 ```bash
-# Create MP4 animation
-python gmv.py config/event_20260911_M6.5.yaml --format mp4
-
-# Create GIF animation
-python gmv.py config/event_20260911_M6.5.yaml --format gif
-
-# Create a single snapshot at T+800 seconds
-python gmv.py config/event_20260911_M6.5.yaml --snapshot 800
-
-# Custom output path
-python gmv.py config/event_20260911_M6.5.yaml --format mp4 --output output/my_event
-```
-
-### Configuration
-
-Copy and edit the example configuration:
-
-```bash
+# 1. Copy the example config and point it at your data
 cp config/example_config.yaml config/my_event.yaml
+
+# 2. Render the animation (GIF by default)
+python gmv.py config/my_event.yaml
+
+# MP4 instead of GIF
+python gmv.py config/my_event.yaml --format mp4
+
+# A single frame 800 s after the origin time
+python gmv.py config/my_event.yaml --snapshot 800
+
+# Custom output path (the extension is added automatically)
+python gmv.py config/my_event.yaml --output output/my_event
 ```
 
-Key sections:
-- **earthquake**: Event location, depth, magnitude, origin time
-- **data**: Paths to miniSEED directories, station CSV, and instrument response (PZ or RESP files)
-- **processing**: Channel, bandpass filter, decimation, response removal
-- **animation**: Output format, playback speed (`realtime_factor`), map settings, marker style
+To find events and generate configs for a whole deployment:
 
-### Data Format
+```bash
+python catalog.py --start 2026-08-29 --end 2026-09-26 --minmag 5.5 \
+    --plot --generate-configs
+```
 
-- **MiniSEED files**: Named as `SS.{station}.SW.{channel}.{serial}.{date}.*.miniseed`
-- **Station coordinates**: CSV with columns `serial_number, longitude, latitude, elevation, channel, location, station, network`
-- **Instrument response**: SAC pole-zero (`.pz`) or RESP format files, mapped by serial number prefix
+On a SLURM cluster, use `run_gmv.sh`:
 
-### Instrument Response
+```bash
+sbatch run_gmv.sh config/my_event.yaml mp4
+```
 
-SmartSolo IGU-16HR geophones come in 2 Hz and 5 Hz natural frequency variants. Each requires its own response file:
+## Configuration
+
+All settings live in one YAML file.
+[`config/example_config.yaml`](config/example_config.yaml) is a complete,
+commented template.
+
+| Section | Purpose |
+| ------- | ------- |
+| `earthquake` | Epicentre, depth, magnitude, origin time (UTC) |
+| `time_window` | Automatic window (`before_P`, `after_R1`) or a fixed one (`pre_event_seconds`, `post_event_seconds`) |
+| `data` | miniSEED directories, station CSV and response files |
+| `processing` | Channel, output units, pre-filter, decimation and band-pass settings |
+| `animation` | Format, playback speed, frame rate, map extent, colour map, markers, reference station |
+
+## Input data
+
+**miniSEED files** are matched by station, channel and date:
+
+```text
+SS.<station>.SW.<channel>.<serial>.<YYYY.MM.DD>.*.miniseed
+```
+
+**Station CSV**, one row per station and channel:
+
+```text
+station,channel,longitude,latitude,elevation,serial_number
+00001,DPZ,19.80,49.33,512,453000123
+```
+
+**Instrument response**: SAC pole-zero (`.pz`) or RESP files, matched by
+the leading digits of each sensor's serial number. This lets 2 Hz and 5 Hz
+SmartSolo nodes in the same array use the correct response:
 
 ```yaml
 resp_files:
-  "4530": /path/to/smartsolo.5Hz.pz    # 5 Hz geophones (serial prefix 4530)
-  "4236": /path/to/smartsolo.2Hz.pz    # 2 Hz geophones (serial prefix 4236)
+  "4530": responses/smartsolo_5Hz.pz
+  "4236": responses/smartsolo_2Hz.pz
 ```
 
-Both SAC PZ and RESP formats are supported; format is auto-detected from content.
+## Regenerating the README animation
 
-## Processing Pipeline
+The animation above is drawn from synthetic data by
+[`docs/make_readme_gif.py`](docs/make_readme_gif.py). It needs `ffmpeg` on
+your PATH:
 
-1. Load miniSEED waveforms for the event time window (with buffer for edge effects)
-2. Remove instrument response using poles & zeros (velocity output)
-3. Cascaded decimation (handles factors > 16 automatically)
-4. Bandpass filter (configurable, zero-phase)
-5. Normalize each trace to its absolute maximum (for map color display)
-6. Compute theoretical phase arrivals (P, S, SS, R1) via ObsPy TauPy
-7. Animate two-panel figure: map with colored markers + reference trace with cursor
+```bash
+python docs/make_readme_gif.py
+```
 
-## References
+## Contributing
 
-- Trabant, C., A. R. Hutko, M. Bahavar, R. Karstens, T. Ahern, and R. Aster (2012), Data Products at the IRIS DMC: Stepping Stones for Research and Other Applications, *Seismological Research Letters*, 83(5), 846-854, doi:10.1785/gssrl.83.5.846.
-- IRIS GMV code: https://github.com/iris-edu/gmv
+Bug reports and pull requests are welcome. Please open an issue first to
+discuss larger changes. Code follows [PEP 8](https://peps.python.org/pep-0008/)
+and is checked with [Ruff](https://docs.astral.sh/ruff/). The settings are
+in `pyproject.toml`:
+
+```bash
+pip install ruff
+ruff check . && ruff format --check .
+```
+
+## Citation and references
+
+If you use this tool in published work, please cite this repository and the
+original GMV product:
+
+- Trabant, C., Hutko, A. R., Bahavar, M., Karstens, R., Ahern, T., &
+  Aster, R. (2012). Data products at the IRIS DMC: Stepping stones for
+  research and other applications. *Seismological Research Letters*,
+  83(5), 846–854. https://doi.org/10.1785/gssrl.83.5.846
+- IRIS GMV source code: https://github.com/iris-edu/gmv
 - EarthScope GMV product: https://ds.iris.edu/ds/products/gmv/
-
-## Author
-
-Michail Henry (michail.henry@protonmail.com)
 
 ## License
 
-MIT
+Released under the [MIT License](LICENSE). © 2026 Michail Henry.

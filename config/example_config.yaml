@@ -1,85 +1,101 @@
-# Ground Motion Visualization Configuration
-# ==========================================
+# =====================================================================
+# Quake Walker GMV - example configuration
+# =====================================================================
+# Copy this file, edit the earthquake and data sections, then run:
+#
+#   python gmv.py config/my_event.yaml
+#
+# Paths are relative to the directory you run gmv.py from.
 
-# Earthquake parameters
+# ---------------------------------------------------------------------
+# Earthquake (e.g. from the USGS or EMSC catalogue, or catalog.py)
+# ---------------------------------------------------------------------
 earthquake:
-  latitude: 38.0      # Event latitude (degrees)
-  longitude: 142.0    # Event longitude (degrees)
-  depth_km: 30.0      # Event depth (km)
-  magnitude: 7.0      # Event magnitude
-  origin_time: "2026-09-10T12:00:00"  # UTC origin time
+  latitude: -5.0271              # Epicentre latitude (deg)
+  longitude: 106.8682            # Epicentre longitude (deg)
+  depth_km: 372.0                # Hypocentre depth (km)
+  magnitude: 6.5
+  origin_time: "2026-09-11T21:23:55"   # UTC, ISO 8601
+  description: "121 km NNE of Teluknaga, Indonesia"
 
-# Time window for waveform extraction (relative to origin time)
+# ---------------------------------------------------------------------
+# Time window
+# ---------------------------------------------------------------------
+# auto: true  -> window from P - before_P to R1 + after_R1, with the P
+#                arrival from TauP (iasp91) and R1 at 28.5 s/deg.
+# auto: false -> fixed window around the origin time.
 time_window:
-  pre_event_seconds: 60       # Seconds before origin time
-  post_event_seconds: 3600    # Seconds after origin time (adjust for distance)
+  auto: true
+  before_P: 10                   # s before the first P (or PKP) arrival
+  after_R1: 20                   # s after the Rayleigh-wave arrival
+  pre_event_seconds: 60          # used only when auto: false
+  post_event_seconds: 1800       # used only when auto: false
 
-# Data paths
+# ---------------------------------------------------------------------
+# Input data
+# ---------------------------------------------------------------------
 data:
-  # MiniSEED directories (list of directories to search)
+  # Directories searched for files named
+  #   SS.<station>.SW.<channel>.*.<YYYY.MM.DD>.*.miniseed
   mseed_dirs:
-    - /srv/beegfs/scratch/users/h/henrymi/project/GEONAT/miniseed_5Hz
-    - /srv/beegfs/scratch/users/h/henrymi/project/GEONAT/miniseed_2Hz
+    - data/miniseed_5Hz
+    - data/miniseed_2Hz
 
-  # Station coordinates CSV (must have: serial_number, longitude, latitude, station columns)
-  station_csv: /srv/beegfs/scratch/users/h/henrymi/project/GEONAT/geonat_mseed.csv
+  # CSV with columns: station, channel, longitude, latitude, elevation,
+  # serial_number
+  station_csv: data/stations.csv
 
-  # Instrument response files (RESP format)
-  # Map sensor types to their RESP files. Sensor type is determined from serial number prefix.
-  # Instrument response files (RESP or PZ format)
-  # Map sensor serial number prefix to response file
+  # Instrument response (SAC PZ or RESP) chosen by the leading digits
+  # of each sensor's serial number. Stations without a match are
+  # processed without response removal.
   resp_files:
-    "4530": /srv/beegfs/scratch/users/h/henrymi/project/GEONAT/RESP/smartsolo.5Hz.pz
-    "4236": /srv/beegfs/scratch/users/h/henrymi/project/GEONAT/RESP/smartsolo.2Hz.pz
+    "4530": data/resp/smartsolo.5Hz.pz
+    "4236": data/resp/smartsolo.2Hz.pz
 
-# Processing parameters
+# ---------------------------------------------------------------------
+# Processing
+# ---------------------------------------------------------------------
 processing:
-  channel: DPZ                # Channel to use (DPZ = vertical)
-  output_units: VEL           # Output units after response removal: VEL, DISP, or ACC
+  channel: DPZ                   # DPZ = vertical component
+  output_units: VEL              # VEL, DISP or ACC
+  pre_filter: [0.1, 0.5, 5.0, 10.0]   # Response-removal taper (Hz)
+  decimate_factor: 50            # e.g. 250 Hz / 50 = 5 Hz
   filter:
-    type: bandpass             # Filter type: bandpass, lowpass, highpass
-    freqmin: 0.01              # Minimum frequency (Hz)
-    freqmax: 0.1               # Maximum frequency (Hz) - adjust based on event distance/magnitude
-    corners: 4                 # Number of filter corners
-    zerophase: true            # Zero-phase filtering
-  decimate_factor: 50          # Decimation factor (250 Hz / 50 = 5 Hz output, cascaded automatically)
-  normalize: true              # Normalize each trace to its absolute maximum
-  pre_filter:                  # Pre-filter for response removal (corner frequencies in Hz)
-    - 0.005
-    - 0.01
-    - 0.4
-    - 0.5
+    type: bandpass               # bandpass, lowpass or highpass
+    freqmin: 0.5                 # Hz
+    freqmax: 2.0                 # Hz
+    corners: 4
+    zerophase: true
+  normalize: true                # Scale each trace by its own maximum
 
-# Animation parameters
+# ---------------------------------------------------------------------
+# Animation
+# ---------------------------------------------------------------------
 animation:
-  time_step: 2.0               # Time step between frames (seconds)
-  fps: 15                      # Frames per second in output video
-  dpi: 150                     # Figure resolution
-  format: gif                  # Output format: gif or mp4 (mp4 requires ffmpeg)
-  output_file: output/gmv_animation  # Output path (extension added automatically)
+  realtime_factor: 10            # Seismic seconds per video second
+  fps: 15                        # Frames per second
+  # time_step: 1.0               # Optional: seconds between frames
+  #                              # (overrides realtime_factor / fps)
+  dpi: 150
+  format: gif                    # gif or mp4 (mp4 needs ffmpeg)
+  output_file: output/gmv_example   # Extension is added automatically
 
-  # Map settings
   map:
-    projection: PlateCarree    # Cartopy projection
-    extent_pad: 0.05           # Padding around station extent (degrees)
-    background: terrain        # Map background: terrain, satellite, or plain
-    title: "Ground Motion Visualization - GEONAT SmartSolo Array"
+    extent_pad: 0.02             # Padding around the array (deg)
+    title: "Ground Motion Visualization"
 
-  # Marker settings
   marker:
-    size: 40                   # Marker size
-    alpha: 0.85                # Marker transparency
-    cmap: bwr                  # Colormap: bwr (blue-white-red)
-    vmin: -1.0                 # Color scale min (for normalized data)
-    vmax: 1.0                  # Color scale max
+    size: 45
+    alpha: 0.85
+    cmap: bwr                    # Blue = down, red = up
+    vmin: -1.0
+    vmax: 1.0
 
-  # Earthquake epicenter marker
-  # Reference trace (bottom panel with red cursor)
   reference_trace:
-    station: null           # Station code for reference trace (null = auto-select center)
+    station: null                # null = station closest to array centre
 
   epicenter:
-    show: true
+    show: false                  # Distant events plot off the map
     marker: "*"
     size: 200
     color: gold
