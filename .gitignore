@@ -15,6 +15,7 @@ env/
 output/
 *.mp4
 *.gif
+!docs/*.gif
 *.png
 !examples/*.png
 
